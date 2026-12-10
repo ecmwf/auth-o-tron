@@ -177,6 +177,10 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: "${{ needs.release-setup.outputs.package_name }} v${{ needs.release-setup.outputs.package_version }}"
           generate_release_notes: true
+          # A prerelease tag (0.14.0-rc.1) makes a prerelease that does not
+          # become the latest release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
         env:
           # GitHub token for creating the release.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
