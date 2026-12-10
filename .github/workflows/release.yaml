@@ -106,23 +106,25 @@ jobs:
             docker login eccr.ecmwf.int --username "$ECCR_ROBOT_NAME" --password-stdin
 
       - name: Install Skaffold
+        env:
+          SKAFFOLD_VERSION: v2.25.0
+          # sha256 of skaffold-linux-<arch> as published next to the release.
+          SKAFFOLD_SHA256_AMD64: 42b9e2e3246c19b78fcc53dd60cc7ded1da8704293886b909a2a02b9bef34d20
+          SKAFFOLD_SHA256_ARM64: 416f5fed2009c2b4adc62ae887ee5fc19ff08cc8a0250b81d8682d55626a75fd
+          ARCH: ${{ matrix.arch }}
         run: |
-          if [[ "$(uname)" == "Linux" && "${{ matrix.arch }}" == "amd64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-linux-amd64
-          elif [[ "$(uname)" == "Linux" && "${{ matrix.arch }}" == "arm64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-linux-arm64
-          elif [[ "$(uname)" == "Darwin" && "${{ matrix.arch }}" == "amd64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-darwin-amd64
-          elif [[ "$(uname)" == "Darwin" && "${{ matrix.arch }}" == "arm64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-darwin-arm64
-          else
-            echo "Unknown OS or architecture: $(uname) / ${{ matrix.arch }}"
-            exit 1
-          fi
+          set -euo pipefail
+          case "$ARCH" in
+            amd64) sha256="$SKAFFOLD_SHA256_AMD64" ;;
+            arm64) sha256="$SKAFFOLD_SHA256_ARM64" ;;
+            *) echo "::error::Unknown architecture $ARCH"; exit 1 ;;
+          esac
+          curl -fsSL -o skaffold "https://storage.googleapis.com/skaffold/releases/${SKAFFOLD_VERSION}/skaffold-linux-${ARCH}"
+          echo "${sha256}  skaffold" | sha256sum --check --strict
           chmod +x skaffold
-          mkdir -p $HOME/bin
-          mv skaffold $HOME/bin/
-          echo "$HOME/bin" >> $GITHUB_PATH
+          mkdir -p "$HOME/bin"
+          mv skaffold "$HOME/bin/"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
 
       - name: Build and push Docker image for ${{ matrix.arch }}
         env:
