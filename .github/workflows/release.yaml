@@ -79,10 +79,10 @@ jobs:
     strategy:
       matrix:
         arch: [amd64, arm64]  # Build for both architectures.
-    # Self-hosted runner based on the architecture:
-    # ECMWF has self-hosted runners for both amd64 and arm64.
-    # We will use Ubuntu for amd64, macOS for arm64.
-    runs-on: ${{ matrix.arch == 'amd64' && 'platform-builder-Ubuntu-22.04' || 'platform-builder-MacOSX-13.4.1-arm64' }}
+    # Both architectures build natively on GitHub-hosted runners: the image
+    # build needs the host's Docker daemon, and a fresh VM per run keeps
+    # that away from shared runners.
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
     environment: eccr-publish # ECCR robot with push rights; release tags only
     env:
       # Repository to push images.
