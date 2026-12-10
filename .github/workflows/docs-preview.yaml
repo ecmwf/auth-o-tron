@@ -2,7 +2,8 @@ name: Docs Preview
 
 # Publishes the docs that "Docs Sites Publish" built for a pull request to
 # sites.ecmwf.int/docs/authotron/pull-requests/PR-<number>, and removes the
-# preview once the pull request is closed.
+# preview once the pull request is closed. A manual run removes the preview
+# of a closed pull request by number.
 #
 # Building and publishing are split on purpose. The pull request workflow
 # builds the docs without any token. This workflow is started by its
@@ -15,23 +16,28 @@ on:
   workflow_run:
     workflows: ["Docs Sites Publish"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request whose preview to remove (it must be closed)"
+        required: true
+        type: number
 
 permissions:
   contents: read
 
 concurrency:
-  group: docs-preview-${{ github.event.workflow_run.head_branch }}
+  group: docs-preview-${{ github.event.workflow_run.head_branch || inputs.pr }}
   cancel-in-progress: false
 
 jobs:
   preview:
-    # Pull requests from this repository only; a fork's run carries no
-    # pull request here and is skipped, as before.
+    # Pull requests from this repository only; forks are skipped, as before.
     if: >-
       ${{
-        github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        github.event.workflow_run.pull_requests[0].number
+        github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.event == 'pull_request' &&
+         github.event.workflow_run.head_repository.full_name == github.repository)
       }}
     runs-on: ubuntu-latest
     environment: docs-publish
@@ -47,12 +53,31 @@ jobs:
       - name: Identify the pull request
         id: pr
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PR: ${{ inputs.pr }}
           PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            PR_NUMBER="$INPUT_PR"
+            RUN_CONCLUSION=none
+          elif [ -z "$PR_NUMBER" ]; then
+            # The run of a closed pull request carries no pull request,
+            # nor does one whose branch is gone: find it by branch and commit.
+            PR_NUMBER=$(gh api -X GET "repos/${REPO}/pulls" -f state=all \
+              -f "head=${REPO%%/*}:${HEAD_BRANCH}" \
+              --jq "[.[] | select(.head.sha == \"${HEAD_SHA}\")][0].number // empty")
+            if [ -z "$PR_NUMBER" ]; then
+              echo "No pull request of this repository matches the run; nothing to do."
+              echo "action=none" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
             echo "::error::Unexpected pull request number '$PR_NUMBER'"
             exit 1
