@@ -23,7 +23,7 @@ jobs:
       should_release: ${{ steps.verify_tag.outputs.should_release }}
     steps:
       - name: Check out code
-        uses: actions/checkout@v3
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
         # This step fetches the repository code.
@@ -86,7 +86,7 @@ jobs:
       BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
     steps:
       - name: Check out code
-        uses: actions/checkout@v3
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
         # Ensures the latest code is available for the build.
@@ -157,7 +157,7 @@ jobs:
 
       - name: Create GitHub Release
         id: create_release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.ref_name }}
           name: "${{ needs.release-setup.outputs.package_name }} v${{ needs.release-setup.outputs.package_version }}"
