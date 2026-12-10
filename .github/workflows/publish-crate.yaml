@@ -28,6 +28,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Verify tag matches authotron release version
         id: check
+        env:
+          PUSHED_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           readarray -t versions < <(python3 - <<'PY'
@@ -73,10 +75,10 @@ jobs:
           echo "should_publish_types=${should_publish_types}" >> "$GITHUB_OUTPUT"
           echo "authotron-types ${authotron_types_version} publish needed: ${should_publish_types}"
 
-          if [ "${{ github.ref_name }}" = "${authotron_version}" ]; then
+          if [ "${PUSHED_TAG}" = "${authotron_version}" ]; then
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Tag ${{ github.ref_name }} does not match authotron release version ${authotron_version}, skipping."
+            echo "Tag ${PUSHED_TAG} does not match authotron release version ${authotron_version}, skipping."
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
           fi
 

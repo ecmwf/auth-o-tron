@@ -52,14 +52,17 @@ jobs:
 
       - name: Verify tag matches authotron version
         id: verify_tag
+        env:
+          PUSHED_TAG: ${{ github.ref_name }}
+          PACKAGE_VERSION: ${{ steps.get_version.outputs.package_version }}
         run: |
-          # Compare the pushed tag (github.ref_name) with the authotron version.
-          echo "Pushed Tag: ${{ github.ref_name }}"
-          echo "Authotron Version: ${{ steps.get_version.outputs.package_version }}"
-          if [ "${{ github.ref_name }}" = "${{ steps.get_version.outputs.package_version }}" ]; then
-            echo "should_release=true" >> $GITHUB_OUTPUT
+          # Compare the pushed tag with the authotron version.
+          echo "Pushed Tag: ${PUSHED_TAG}"
+          echo "Authotron Version: ${PACKAGE_VERSION}"
+          if [ "${PUSHED_TAG}" = "${PACKAGE_VERSION}" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "should_release=false" >> $GITHUB_OUTPUT
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
             echo "Tag does not match authotron version. Skipping release steps."
           fi
 

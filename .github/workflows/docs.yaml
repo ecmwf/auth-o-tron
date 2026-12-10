@@ -130,15 +130,20 @@ jobs:
     steps:
       - name: Compute raw publish id
         id: raw
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PUBLISH_ID: ${{ inputs.publish_id }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
 
-          RAW_ID="${{ github.ref_name }}"
+          RAW_ID="$REF_NAME"
 
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_ID="${{ github.event.inputs.publish_id }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_ID="$INPUT_PUBLISH_ID"
             if [ -z "$RAW_ID" ]; then
-              RAW_ID="manual-${{ github.run_id }}"
+              RAW_ID="manual-$RUN_ID"
             fi
           fi
 
@@ -150,9 +155,10 @@ jobs:
 
       - name: Sanitize publish id
         id: sanitize
+        env:
+          RAW_ID: ${{ steps.raw.outputs.raw_id }}
         run: |
           set -euo pipefail
-          RAW_ID="${{ steps.raw.outputs.raw_id }}"
 
           SANITIZED="$(printf '%s' "$RAW_ID" | sed -E 's|/+|-|g; s|[^A-Za-z0-9._-]|-|g; s|-+|-|g; s|\.+|.|g; s|^[.-]+||; s|[.-]+$||')"
 
