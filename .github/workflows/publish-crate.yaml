@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry-run only (no actual publish)"
+        description: "Dry-run only; crates are published by pushing a release tag"
         required: false
         type: boolean
         default: true
@@ -84,22 +84,181 @@ jobs:
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Manual runs only check and package both crates; nothing is published.
+  dry-run:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse a manual publish
+        if: ${{ !inputs.dry_run }}
+        run: |
+          echo "::error::Manual publishing is disabled. Push a release tag to publish."
+          exit 1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        run: |
+          rustup update --no-self-update stable
+          rustup default stable
+          rustup component add rustfmt clippy
+
+      - name: Check and package both crates
+        run: |
+          set -euo pipefail
+          for manifest in authotron-types/Cargo.toml authotron/Cargo.toml; do
+            cargo fmt --all --check --manifest-path "$manifest"
+            cargo clippy --all-targets --all-features --locked --manifest-path "$manifest" -- -D warnings
+            cargo test --all-features --locked --manifest-path "$manifest"
+          done
+          cargo publish --dry-run --locked --manifest-path authotron-types/Cargo.toml
+          # Packaging authotron resolves authotron-types from crates.io, so it
+          # can only be checked once that version is published there.
+          types_version=$(cargo metadata --format-version 1 --no-deps --manifest-path authotron-types/Cargo.toml \
+            | jq -r '.packages[] | select(.name == "authotron-types") | .version')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'User-Agent: ecmwf-auth-o-tron-ci' \
+            "https://crates.io/api/v1/crates/authotron-types/${types_version}")
+          if [ "$code" = 200 ]; then
+            cargo publish --dry-run --locked --manifest-path authotron/Cargo.toml
+          else
+            echo "::notice::authotron-types ${types_version} is not on crates.io yet (HTTP ${code}); the authotron dry run needs it and is skipped. Its checks above ran."
+          fi
+
   publish-authotron-types:
     needs: verify-tag
-    if: ${{ always() && ((github.event_name == 'push' && needs.verify-tag.outputs.should_publish == 'true' && needs.verify-tag.outputs.should_publish_types == 'true') || github.event_name == 'workflow_dispatch') }}
-    uses: ecmwf/reusable-workflows/.github/workflows/publish-rust-crate.yml@d48e754288c678873883a58bfbf26876d394094d
-    with:
-      manifest-path: authotron-types/Cargo.toml
-      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
-    secrets:
-      cargo_registry_token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    if: ${{ needs.verify-tag.outputs.should_publish == 'true' && needs.verify-tag.outputs.should_publish_types == 'true' }}
+    runs-on: ubuntu-latest
+    # Trusted publishing: crates.io accepts this workflow, run in this
+    # environment, in exchange for a token valid for 30 minutes. No build
+    # cache: the job publishes what it builds.
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MANIFEST_PATH: authotron-types/Cargo.toml
+      CRATE_NAME: authotron-types
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        run: |
+          rustup update --no-self-update stable
+          rustup default stable
+          rustup component add rustfmt clippy
+
+      - name: Check formatting, lints and tests
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check --manifest-path "$MANIFEST_PATH"
+          cargo clippy --all-targets --all-features --locked --manifest-path "$MANIFEST_PATH" -- -D warnings
+          cargo test --all-features --locked --manifest-path "$MANIFEST_PATH"
+
+      - name: Check whether this version is already on crates.io
+        id: crates-io
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --format-version 1 --no-deps --manifest-path "$MANIFEST_PATH" \
+            | jq -r --arg name "$CRATE_NAME" '.packages[] | select(.name == $name) | .version')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'User-Agent: ecmwf-auth-o-tron-ci' \
+            "https://crates.io/api/v1/crates/${CRATE_NAME}/${version}")
+          case "$code" in
+            200) echo "already_published=true" >> "$GITHUB_OUTPUT"; echo "${CRATE_NAME} ${version} is already published." ;;
+            404) echo "already_published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unexpected crates.io response code ${code}."; exit 1 ;;
+          esac
+
+      - name: Get a crates.io token
+        if: ${{ steps.crates-io.outputs.already_published != 'true' }}
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish authotron-types
+        if: ${{ steps.crates-io.outputs.already_published != 'true' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if cargo publish --locked --manifest-path "$MANIFEST_PATH"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Publish attempt ${attempt}/3 failed, retrying in 30s..."
+              sleep 30
+            fi
+          done
+          echo "::error::Publish failed after 3 attempts."
+          exit 1
 
   publish-authotron:
     needs: [verify-tag, publish-authotron-types]
-    if: ${{ always() && ((github.event_name == 'push' && needs.verify-tag.outputs.should_publish == 'true' && (needs.verify-tag.outputs.should_publish_types != 'true' || needs.publish-authotron-types.result == 'success')) || (github.event_name == 'workflow_dispatch' && needs.publish-authotron-types.result == 'success')) }}
-    uses: ecmwf/reusable-workflows/.github/workflows/publish-rust-crate.yml@d48e754288c678873883a58bfbf26876d394094d
-    with:
-      manifest-path: authotron/Cargo.toml
-      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
-    secrets:
-      cargo_registry_token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    if: ${{ always() && needs.verify-tag.outputs.should_publish == 'true' && (needs.verify-tag.outputs.should_publish_types != 'true' || needs.publish-authotron-types.result == 'success') }}
+    runs-on: ubuntu-latest
+    # Trusted publishing: crates.io accepts this workflow, run in this
+    # environment, in exchange for a token valid for 30 minutes. No build
+    # cache: the job publishes what it builds.
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MANIFEST_PATH: authotron/Cargo.toml
+      CRATE_NAME: authotron
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        run: |
+          rustup update --no-self-update stable
+          rustup default stable
+          rustup component add rustfmt clippy
+
+      - name: Check formatting, lints and tests
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check --manifest-path "$MANIFEST_PATH"
+          cargo clippy --all-targets --all-features --locked --manifest-path "$MANIFEST_PATH" -- -D warnings
+          cargo test --all-features --locked --manifest-path "$MANIFEST_PATH"
+
+      - name: Check whether this version is already on crates.io
+        id: crates-io
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --format-version 1 --no-deps --manifest-path "$MANIFEST_PATH" \
+            | jq -r --arg name "$CRATE_NAME" '.packages[] | select(.name == $name) | .version')
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'User-Agent: ecmwf-auth-o-tron-ci' \
+            "https://crates.io/api/v1/crates/${CRATE_NAME}/${version}")
+          case "$code" in
+            200) echo "already_published=true" >> "$GITHUB_OUTPUT"; echo "${CRATE_NAME} ${version} is already published." ;;
+            404) echo "already_published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unexpected crates.io response code ${code}."; exit 1 ;;
+          esac
+
+      - name: Get a crates.io token
+        if: ${{ steps.crates-io.outputs.already_published != 'true' }}
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish authotron
+        if: ${{ steps.crates-io.outputs.already_published != 'true' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if cargo publish --locked --manifest-path "$MANIFEST_PATH"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Publish attempt ${attempt}/3 failed, retrying in 30s..."
+              sleep 30
+            fi
+          done
+          echo "::error::Publish failed after 3 attempts."
+          exit 1
