@@ -7,7 +7,7 @@ on:
   workflow_dispatch:  # Allows manual triggering for testing
 
 permissions:
-  contents: write # Required for GitHub Actions to push a release
+  contents: read
 
 jobs:
   #################################################################
@@ -134,6 +134,8 @@ jobs:
     needs: [release-setup, build-multiarch]
     if: needs.release-setup.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the GitHub release
     steps:
       - name: Docker login
         run: |
