@@ -1,0 +1,122 @@
+name: Docs Preview
+
+# Publishes the docs that "Docs Sites Publish" built for a pull request to
+# sites.ecmwf.int/docs/authotron/pull-requests/PR-<number>, and removes the
+# preview once the pull request is closed.
+#
+# Building and publishing are split on purpose. The pull request workflow
+# builds the docs without any token. This workflow is started by its
+# completion and GitHub always runs it from the default branch, whatever
+# the pull request changed, so only reviewed code handles the Sites token.
+# It runs in the docs-publish environment, which admits main only.
+
+on:
+  # zizmor: ignore[dangerous-triggers] no checkout; the artifact is only uploaded as files
+  workflow_run:
+    workflows: ["Docs Sites Publish"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-preview-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    # Pull requests from this repository only; a fork's run carries no
+    # pull request here and is skipped, as before.
+    if: >-
+      ${{
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.pull_requests[0].number
+      }}
+    runs-on: ubuntu-latest
+    environment: docs-publish
+    permissions:
+      contents: read
+      actions: read # download the artifact of the pull request run
+      pull-requests: write # put the preview link in the description
+    env:
+      SITES_SPACE: docs
+      SITES_NAME: authotron
+      PREVIEW_DIR: pull-requests
+    steps:
+      - name: Identify the pull request
+        id: pr
+        env:
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unexpected pull request number '$PR_NUMBER'"
+            exit 1
+          fi
+          state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .state)
+          if [ "$state" = "open" ] && [ "$RUN_CONCLUSION" = "success" ]; then
+            action=publish
+          elif [ "$state" = "closed" ]; then
+            action=unpublish
+          else
+            action=none
+          fi
+          echo "Pull request #${PR_NUMBER} is ${state}; build ${RUN_CONCLUSION}: ${action}"
+          {
+            echo "number=${PR_NUMBER}"
+            echo "action=${action}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download the built docs
+        if: ${{ steps.pr.outputs.action == 'publish' }}
+        id: get-artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: auth-o-tron-docs
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/html
+
+      - name: Publish the preview to ECMWF Sites
+        if: ${{ steps.pr.outputs.action == 'publish' }}
+        uses: ecmwf/reusable-workflows/ecmwf-sites-upload@b592cba3427e8dfbd72ffaec01f8f363a84f81d5
+        with:
+          token: ${{ secrets.ECMWF_SITES_DOCS_AUTHOTRON_TOKEN }}
+          path: ${{ steps.get-artifact.outputs.download-path }}
+          remote_path: pull-requests/PR-${{ steps.pr.outputs.number }}
+          space: docs
+          name: authotron
+
+      - name: Link the preview in the pull request description
+        if: ${{ steps.pr.outputs.action == 'publish' }}
+        uses: ecmwf/reusable-workflows/update-pr-description@b592cba3427e8dfbd72ffaec01f8f363a84f81d5
+        with:
+          text: |-
+            Docs Preview
+            https://sites.ecmwf.int/docs/authotron/pull-requests/PR-${{ steps.pr.outputs.number }}
+          marker: PREVIEW-PUBLISH-AUTH-O-TRON-DOCS
+          repo: ${{ github.repository }}
+          pr: ${{ steps.pr.outputs.number }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Remove the preview of a closed pull request
+        if: ${{ steps.pr.outputs.action == 'unpublish' }}
+        env:
+          SITES_TOKEN: ${{ secrets.ECMWF_SITES_DOCS_AUTHOTRON_TOKEN }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o "$RUNNER_TEMP/delete.json" -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer ${SITES_TOKEN}" \
+            -H "Accept: application/json" \
+            "https://sites.ecmwf.int/${SITES_SPACE}/${SITES_NAME}/s/api/v2/files/${PREVIEW_DIR}/PR-${PR_NUMBER}")
+          case "$code" in
+            2??) echo "Removed the preview of pull request #${PR_NUMBER}." ;;
+            404) echo "No preview to remove for pull request #${PR_NUMBER}." ;;
+            *) echo "::error::Removing the preview failed with HTTP ${code}."; cat "$RUNNER_TEMP/delete.json"; exit 1 ;;
+          esac
