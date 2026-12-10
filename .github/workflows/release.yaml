@@ -7,7 +7,7 @@ on:
   workflow_dispatch:  # Allows manual triggering for testing
 
 permissions:
-  contents: write # Required for GitHub Actions to push a release
+  contents: read
 
 jobs:
   #################################################################
@@ -23,8 +23,9 @@ jobs:
       should_release: ${{ steps.verify_tag.outputs.should_release }}
     steps:
       - name: Check out code
-        uses: actions/checkout@v3
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          persist-credentials: false
           fetch-depth: 0
         # This step fetches the repository code.
 
@@ -52,14 +53,17 @@ jobs:
 
       - name: Verify tag matches authotron version
         id: verify_tag
+        env:
+          PUSHED_TAG: ${{ github.ref_name }}
+          PACKAGE_VERSION: ${{ steps.get_version.outputs.package_version }}
         run: |
-          # Compare the pushed tag (github.ref_name) with the authotron version.
-          echo "Pushed Tag: ${{ github.ref_name }}"
-          echo "Authotron Version: ${{ steps.get_version.outputs.package_version }}"
-          if [ "${{ github.ref_name }}" = "${{ steps.get_version.outputs.package_version }}" ]; then
-            echo "should_release=true" >> $GITHUB_OUTPUT
+          # Compare the pushed tag with the authotron version.
+          echo "Pushed Tag: ${PUSHED_TAG}"
+          echo "Authotron Version: ${PACKAGE_VERSION}"
+          if [ "${PUSHED_TAG}" = "${PACKAGE_VERSION}" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "should_release=false" >> $GITHUB_OUTPUT
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
             echo "Tag does not match authotron version. Skipping release steps."
           fi
 
@@ -75,10 +79,11 @@ jobs:
     strategy:
       matrix:
         arch: [amd64, arm64]  # Build for both architectures.
-    # Self-hosted runner based on the architecture:
-    # ECMWF has self-hosted runners for both amd64 and arm64.
-    # We will use Ubuntu for amd64, macOS for arm64.
-    runs-on: ${{ matrix.arch == 'amd64' && 'platform-builder-Ubuntu-22.04' || 'platform-builder-MacOSX-13.4.1-arm64' }}
+    # Both architectures build natively on GitHub-hosted runners: the image
+    # build needs the host's Docker daemon, and a fresh VM per run keeps
+    # that away from shared runners.
+    runs-on: ${{ matrix.arch == 'amd64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    environment: eccr-publish # ECCR robot with push rights; release tags only
     env:
       # Repository to push images.
       SKAFFOLD_DEFAULT_REPO: eccr.ecmwf.int/auth-o-tron
@@ -86,35 +91,40 @@ jobs:
       BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
     steps:
       - name: Check out code
-        uses: actions/checkout@v3
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          persist-credentials: false
           fetch-depth: 0
         # Ensures the latest code is available for the build.
 
       - name: Docker login
+        env:
+          ECCR_ROBOT_NAME: ${{ vars.ECCR_ROBOT_NAME }}
+          ECCR_ROBOT_TOKEN: ${{ secrets.ECCR_ROBOT_TOKEN }}
         run: |
-          # Log in to the Docker registry using stored secrets.
-          echo "${{ secrets.ECMWF_DOCKER_REGISTRY_ACCESS_TOKEN }}" | \
-            docker login eccr.ecmwf.int --username '${{ secrets.ECMWF_DOCKER_REGISTRY_USERNAME }}' --password-stdin
+          printf '%s' "$ECCR_ROBOT_TOKEN" | \
+            docker login eccr.ecmwf.int --username "$ECCR_ROBOT_NAME" --password-stdin
 
       - name: Install Skaffold
+        env:
+          SKAFFOLD_VERSION: v2.25.0
+          # sha256 of skaffold-linux-<arch> as published next to the release.
+          SKAFFOLD_SHA256_AMD64: 42b9e2e3246c19b78fcc53dd60cc7ded1da8704293886b909a2a02b9bef34d20
+          SKAFFOLD_SHA256_ARM64: 416f5fed2009c2b4adc62ae887ee5fc19ff08cc8a0250b81d8682d55626a75fd
+          ARCH: ${{ matrix.arch }}
         run: |
-          if [[ "$(uname)" == "Linux" && "${{ matrix.arch }}" == "amd64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-linux-amd64
-          elif [[ "$(uname)" == "Linux" && "${{ matrix.arch }}" == "arm64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-linux-arm64
-          elif [[ "$(uname)" == "Darwin" && "${{ matrix.arch }}" == "amd64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-darwin-amd64
-          elif [[ "$(uname)" == "Darwin" && "${{ matrix.arch }}" == "arm64" ]]; then
-            curl -Lo skaffold https://storage.googleapis.com/skaffold/releases/latest/skaffold-darwin-arm64
-          else
-            echo "Unknown OS or architecture: $(uname) / ${{ matrix.arch }}"
-            exit 1
-          fi
+          set -euo pipefail
+          case "$ARCH" in
+            amd64) sha256="$SKAFFOLD_SHA256_AMD64" ;;
+            arm64) sha256="$SKAFFOLD_SHA256_ARM64" ;;
+            *) echo "::error::Unknown architecture $ARCH"; exit 1 ;;
+          esac
+          curl -fsSL -o skaffold "https://storage.googleapis.com/skaffold/releases/${SKAFFOLD_VERSION}/skaffold-linux-${ARCH}"
+          echo "${sha256}  skaffold" | sha256sum --check --strict
           chmod +x skaffold
-          mkdir -p $HOME/bin
-          mv skaffold $HOME/bin/
-          echo "$HOME/bin" >> $GITHUB_PATH
+          mkdir -p "$HOME/bin"
+          mv skaffold "$HOME/bin/"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
 
       - name: Build and push Docker image for ${{ matrix.arch }}
         env:
@@ -134,13 +144,18 @@ jobs:
     needs: [release-setup, build-multiarch]
     if: needs.release-setup.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the GitHub release
+    environment: eccr-publish # ECCR robot with push rights; release tags only
     steps:
       - name: Docker login
+        env:
+          ECCR_ROBOT_NAME: ${{ vars.ECCR_ROBOT_NAME }}
+          ECCR_ROBOT_TOKEN: ${{ secrets.ECCR_ROBOT_TOKEN }}
         run: |
-          # Log in to Docker registry again before pushing the manifest.
-          echo "${{ secrets.ECMWF_DOCKER_REGISTRY_ACCESS_TOKEN }}" | \
-            docker login eccr.ecmwf.int --username '${{ secrets.ECMWF_DOCKER_REGISTRY_USERNAME }}' --password-stdin
-           
+          printf '%s' "$ECCR_ROBOT_TOKEN" | \
+            docker login eccr.ecmwf.int --username "$ECCR_ROBOT_NAME" --password-stdin
+
       - name: Create and push multiarch manifest
         env:
           # Use the package version as the common tag.
@@ -157,7 +172,7 @@ jobs:
 
       - name: Create GitHub Release
         id: create_release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.ref_name }}
           name: "${{ needs.release-setup.outputs.package_name }} v${{ needs.release-setup.outputs.package_version }}"
