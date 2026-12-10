@@ -83,6 +83,7 @@ jobs:
     # ECMWF has self-hosted runners for both amd64 and arm64.
     # We will use Ubuntu for amd64, macOS for arm64.
     runs-on: ${{ matrix.arch == 'amd64' && 'platform-builder-Ubuntu-22.04' || 'platform-builder-MacOSX-13.4.1-arm64' }}
+    environment: eccr-publish # ECCR robot with push rights; release tags only
     env:
       # Repository to push images.
       SKAFFOLD_DEFAULT_REPO: eccr.ecmwf.int/auth-o-tron
@@ -97,10 +98,12 @@ jobs:
         # Ensures the latest code is available for the build.
 
       - name: Docker login
+        env:
+          ECCR_ROBOT_NAME: ${{ vars.ECCR_ROBOT_NAME }}
+          ECCR_ROBOT_TOKEN: ${{ secrets.ECCR_ROBOT_TOKEN }}
         run: |
-          # Log in to the Docker registry using stored secrets.
-          echo "${{ secrets.ECMWF_DOCKER_REGISTRY_ACCESS_TOKEN }}" | \
-            docker login eccr.ecmwf.int --username '${{ secrets.ECMWF_DOCKER_REGISTRY_USERNAME }}' --password-stdin
+          printf '%s' "$ECCR_ROBOT_TOKEN" | \
+            docker login eccr.ecmwf.int --username "$ECCR_ROBOT_NAME" --password-stdin
 
       - name: Install Skaffold
         run: |
@@ -141,13 +144,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # creates the GitHub release
+    environment: eccr-publish # ECCR robot with push rights; release tags only
     steps:
       - name: Docker login
+        env:
+          ECCR_ROBOT_NAME: ${{ vars.ECCR_ROBOT_NAME }}
+          ECCR_ROBOT_TOKEN: ${{ secrets.ECCR_ROBOT_TOKEN }}
         run: |
-          # Log in to Docker registry again before pushing the manifest.
-          echo "${{ secrets.ECMWF_DOCKER_REGISTRY_ACCESS_TOKEN }}" | \
-            docker login eccr.ecmwf.int --username '${{ secrets.ECMWF_DOCKER_REGISTRY_USERNAME }}' --password-stdin
-           
+          printf '%s' "$ECCR_ROBOT_TOKEN" | \
+            docker login eccr.ecmwf.int --username "$ECCR_ROBOT_NAME" --password-stdin
+
       - name: Create and push multiarch manifest
         env:
           # Use the package version as the common tag.
