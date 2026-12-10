@@ -149,7 +149,8 @@ jobs:
 
           echo "publish_id=${SANITIZED}" >> "$GITHUB_OUTPUT"
 
-  # Publishes main (as "latest") and release tags (as "stable") in the
+  # Publishes main (as "latest") and final release tags (as "stable"; a
+  # prerelease tag such as 0.3.10-rc.1 moves no link) in the
   # docs-publish environment, which holds the Sites token and admits only
   # main and tags. Pull request previews are published by
   # docs-preview.yaml, which runs from main.
@@ -168,7 +169,7 @@ jobs:
       SITES_SPACE: docs
       SITES_NAME: authotron
       PUBLISH_ID: ${{ needs.compute-publish-id.outputs.publish-id }}
-      SOFTLINK: ${{ github.event_name == 'push' && (github.ref_type == 'tag' && 'stable' || github.ref_name == 'main' && 'latest') || '' }}
+      SOFTLINK: ${{ github.event_name == 'push' && (github.ref_type == 'tag' && !contains(github.ref_name, '-') && 'stable' || github.ref_name == 'main' && 'latest') || '' }}
     steps:
       - name: Download the built docs
         id: get-artifact
